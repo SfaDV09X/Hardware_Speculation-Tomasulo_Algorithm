@@ -44,17 +44,19 @@ Tomasulo's algorithm lets independent instructions execute out of program order 
 
 **Decode (`decode.sv`).** Maps the RISC-V encoding onto one of nine internal operation codes, which determine register-file typing (integer vs. FP) and the reservation station / functional unit pair the instruction is routed to:
 
-| Internal Op | RISC-V Encoding | Operand Types | RS / FU | Latency | Notes |
-|---|---|---|---|---|---|
-| `FOP_FPADD` | `OP_FP`, funct7 = `F7_FADD` | FP (rs1, rs2, rd) | `rs_add` / `fp_add_fu` | 2 | — |
-| `FOP_FPSUB` | `OP_FP`, funct7 = `F7_FSUB` | FP (rs1, rs2, rd) | `rs_add` / `fp_add_fu` | 2 | Shares RS/FU with `FPADD` |
-| `FOP_FPMUL` | `OP_FP`, funct7 = `F7_FMUL` | FP (rs1, rs2, rd) | `rs_mult` / `fp_mul_fu` | 6 | — |
-| `FOP_FPDIV` | `OP_FP`, funct7 = `F7_FDIV` | FP (rs1, rs2, rd) | `rs_mult` / `fp_div_fu` | 15 | Shares RS with `FPMUL` |
-| `FOP_FLD` | `OP_LOADFP` | int rs1 (base) → FP rd | `rs_load` / `mem_fu` | 2 | `is_mem` |
-| `FOP_FSD` | `OP_STOREFP` | int rs1 (base), FP rs2 (data) | `rs_load` / `mem_fu` | 2 | `is_mem`, `is_store` |
-| `FOP_INTADD` | `OP_IMM` | int rs1 + imm → int rd | `rs_alu` / `alu_fu` | 1 | `uses_imm` |
-| `FOP_BEQ` | `OP_BRANCH`, funct3 = `000` | int rs1, rs2 (compare) | `rs_alu` / `alu_fu` | 1 | `is_branch` |
-| `FOP_BNE` | `OP_BRANCH`, funct3 = `001` | int rs1, rs2 (compare) | `rs_alu` / `alu_fu` | 1 | `is_branch` |
+| Internal Op | RISC-V Encoding | Operand Types | RS / FU | Latency |
+|---|---|---|---|---|
+| `FOP_FPADD` | `OP_FP`, funct7 = `F7_FADD` | `floating_point(rs1)`, `floating_point(rs2)`, `floating_point(rd)` | `rs_add` / `fp_add_fu` | 2 |
+| `FOP_FPSUB` | `OP_FP`, funct7 = `F7_FSUB` | `floating_point(rs1)`, `floating_point(rs2)`, `floating_point(rd)` | `rs_add` / `fp_add_fu` | 2 |
+| `FOP_FPMUL` | `OP_FP`, funct7 = `F7_FMUL` | `floating_point(rs1)`, `floating_point(rs2)`, `floating_point(rd)` | `rs_mult` / `fp_mul_fu` | 6 |
+| `FOP_FPDIV` | `OP_FP`, funct7 = `F7_FDIV` | `floating_point(rs1)`, `floating_point(rs2)`, `floating_point(rd)` | `rs_mult` / `fp_div_fu` | 15 |
+| `FOP_FLD` | `OP_LOADFP` | `integer(rs1)`, `floating_point(rd)` | `rs_load` / `mem_fu` | 2 |
+| `FOP_FSD` | `OP_STOREFP` | `integer(rs1)`, `floating_point(rs2)` | `rs_load` / `mem_fu` | 2 |
+| `FOP_INTADD` | `OP_IMM` | `integer(rs1)`, `immediate(imm)`, `integer(rd)` | `rs_alu` / `alu_fu` | 1 |
+| `FOP_BEQ` | `OP_BRANCH`, funct3 = `000` | `integer(rs1)`, `integer(rs2)` | `rs_alu` / `alu_fu` | 1 |
+| `FOP_BNE` | `OP_BRANCH`, funct3 = `001` | `integer(rs1)`, `integer(rs2)` | `rs_alu` / `alu_fu` | 1 |
+
+**Load/Store Operand Convention.** `FOP_FLD` and `FOP_FSD` are the only two operations that mix register files within a single instruction. The base-address operand, `rs1`, is always read from the integer register file; the value actually being moved is always a floating-point register — `rd` is the destination for a load, `rs2` is the source for a store. This split has a direct consequence at dispatch: since `rs1` is an unrenamed integer register, it is resolved immediately and never carries a producer tag, whereas the floating-point side may still be pending in the RAT/CDB. This is why `rs_load.sv` tracks only a single tag field, `qk`, and only for the store's floating-point data operand (`rs2`) — a load has no data operand to wait on at all, only the already-resolved integer base.
 
 **Register renaming (`rat.sv`) — FP register file only.** The Register Alias Table maps a register number to either a producer's tag or "no pending producer." Critically, in this design renaming is applied only to the FP register file: `tomasulo_top.sv` enables a RAT dispatch entry exclusively when the decoded instruction's destination is an FP register (`dec_rd_is_fp`) and isn't a branch or store. Integer source operands (`FOP_INTADD`'s `rs1`, and both branch comparison operands) are read directly from the committed architectural integer register file in `commit.sv`, with no tag and no wait — which is why `rs_alu.sv` (below) is the only reservation station with no `qj`/`qk` tag fields at all. This mirrors the historical motivation for Tomasulo's algorithm (the IBM 360/91's floating-point unit): the dynamic-scheduling machinery here exists specifically to let independent floating-point operations — the long-latency ones — execute out of order around each other, while integer adds and branches are treated as fast, single-cycle, in-order-resolved operations.
 
